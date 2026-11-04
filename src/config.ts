@@ -1,4 +1,4 @@
-import { Regex, type SomeCompanionConfigField } from '@companion-module/base'
+import { type SomeCompanionConfigField } from '@companion-module/base'
 
 // A type alias, not an interface: InstanceTypes requires config to satisfy JsonObject, and interfaces don't
 export type ModuleConfig = {
@@ -13,7 +13,7 @@ export function GetConfigFields(): SomeCompanionConfigField[] {
 			id: 'apiKey',
 			label: 'API Key',
 			width: 8,
-			regex: Regex.SOMETHING,
+			minLength: 4,
 		},
 		{
 			type: 'checkbox',
