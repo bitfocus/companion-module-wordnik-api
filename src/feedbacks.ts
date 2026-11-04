@@ -1,7 +1,7 @@
-import { CompanionFeedbackDefinitions } from '@companion-module/base'
-import type { WordnikInstance } from './main.js'
+import type WordnikInstance from './main.js'
+
+export type FeedbackSchema = Record<string, never>
 
 export function UpdateFeedbacks(self: WordnikInstance): void {
-	const feedbacks: CompanionFeedbackDefinitions = {}
-	self.setFeedbackDefinitions(feedbacks)
+	self.setFeedbackDefinitions({})
 }

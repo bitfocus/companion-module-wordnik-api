@@ -1,28 +1,46 @@
-import { InstanceBase, runEntrypoint, InstanceStatus, SomeCompanionConfigField } from '@companion-module/base'
+import { InstanceBase, InstanceStatus, type SomeCompanionConfigField } from '@companion-module/base'
 import { GetConfigFields, type ModuleConfig } from './config.js'
-import { UpdateVariableDefinitions } from './variables.js'
+import { UpdateVariableDefinitions, type VariablesSchema } from './variables.js'
 import { UpgradeScripts } from './upgrades.js'
-import { UpdateActions } from './actions.js'
-import { UpdateFeedbacks } from './feedbacks.js'
+import { UpdateActions, type ActionSchema } from './actions.js'
+import { UpdateFeedbacks, type FeedbackSchema } from './feedbacks.js'
 import { StatusManager } from './status.js'
-import { API_CALLS } from './enums.js'
+import type { API_CALLS } from './enums.js'
 import type { QueryParams } from './interfaces.js'
-import axios, { Axios, AxiosError, AxiosResponse } from 'axios'
+import axios, { AxiosError, type AxiosInstance, type AxiosResponse } from 'axios'
 import PQueue from 'p-queue'
 import { ZodError } from 'zod'
-import { Wordnik } from './wordnik.js'
+import {
+	QUERIES,
+	QueryTypes,
+	describeError,
+	isAbort,
+	type QueryResult,
+	type QueryType,
+	type WordnikData,
+} from './wordnik.js'
 
 const API_PATH = '/v4'
 const SERVER = 'https://api.wordnik.com'
 const TIMEOUT = 2000
 const HEADERS = { 'Content-Type': 'application/json' }
 
-export class WordnikInstance extends InstanceBase<ModuleConfig> {
+export type ModuleTypes = {
+	config: ModuleConfig
+	secrets: undefined
+	actions: ActionSchema
+	feedbacks: FeedbackSchema
+	variables: VariablesSchema
+}
+
+export { UpgradeScripts }
+
+export default class WordnikInstance extends InstanceBase<ModuleTypes> {
 	config!: ModuleConfig // Setup in init()
-	#client!: Axios
+	#client!: AxiosInstance
 	#controller = new AbortController()
 	#queue = new PQueue({ concurrency: 1, interval: 1000, intervalCap: 1 })
-	public Wordnik = new Wordnik()
+	public data: WordnikData = {}
 	public statusManager: StatusManager = new StatusManager(this)
 
 	constructor(internal: unknown) {
@@ -50,10 +68,10 @@ export class WordnikInstance extends InstanceBase<ModuleConfig> {
 		process.title = this.label
 		this.statusManager.updateStatus(InstanceStatus.Connecting)
 		this.setupClient()
-		this.initalQueries().catch(() => {})
+		this.initialQueries().catch(() => {})
 	}
 
-	private setupClient(): Axios {
+	private setupClient(): AxiosInstance {
 		this.#queue.clear()
 		return (this.#client = axios.create({
 			baseURL: `${SERVER}${API_PATH}`,
@@ -62,25 +80,58 @@ export class WordnikInstance extends InstanceBase<ModuleConfig> {
 		}))
 	}
 
-	async clientGet(path: API_CALLS | string, params: QueryParams): Promise<AxiosResponse<any, any> | void> {
+	#combineSignal(signal?: AbortSignal): AbortSignal {
+		return signal ? AbortSignal.any([this.#controller.signal, signal]) : this.#controller.signal
+	}
+
+	/**
+	 * Queue a GET request to the API
+	 * @param signal Drops the request from the queue, or cancels it in flight, once aborted
+	 * @throws If the request fails
+	 */
+	async clientGet(
+		path: API_CALLS | string,
+		params: QueryParams,
+		signal?: AbortSignal,
+	): Promise<AxiosResponse<unknown>> {
+		const combined = this.#combineSignal(signal)
 		return await this.#queue.add(
 			async () => {
-				params.api_key = this.config.apiKey
-				return await this.#client
-					.get(path, { params: params, signal: this.#controller.signal })
-					.then((response) => {
-						this.statusManager.updateStatus(InstanceStatus.Ok)
-						if (this.config.verbose) console.log(response)
-						return response
-					})
-					.catch((error) => this.handleError(error))
+				const response = await this.#client.get<unknown>(path, {
+					params: { ...params, api_key: this.config.apiKey },
+					signal: combined,
+				})
+				this.statusManager.updateStatus(InstanceStatus.Ok)
+				if (this.config.verbose) this.log('debug', `Response to ${path}: ${JSON.stringify(response.data)}`)
+				return response
 			},
-			{ priority: 1, signal: this.#controller.signal },
+			{ priority: 1, signal: combined },
 		)
 	}
 
-	//eslint-disable-next-line
-	public handleError(err: any): void {
+	/**
+	 * Fetch and parse one query, keep the result, and republish the variables
+	 * @param signal Drops the request from the queue, or cancels it in flight, once aborted
+	 * @returns The parsed response
+	 * @throws With the reason, if the request fails or the response is not the expected shape. The connection status
+	 * also reports it, unless the request was aborted
+	 */
+	async query<T extends QueryType>(type: T, signal?: AbortSignal): Promise<QueryResult<T>> {
+		const { label, path, schema } = QUERIES[type]
+		try {
+			const response = await this.clientGet(path, {}, signal)
+			const result = schema.parse(response.data) as QueryResult<T>
+			// TS can't correlate a write through a generic key with the mapped type, though it is the same type
+			;(this.data as Record<T, QueryResult<T>>)[type] = result
+			this.updateVariableDefinitions()
+			return result
+		} catch (err) {
+			if (!isAbort(err, signal)) this.handleError(err)
+			throw new Error(`${label} request failed: ${describeError(err)}`, { cause: err })
+		}
+	}
+
+	public handleError(err: unknown): void {
 		if (err instanceof AxiosError) {
 			this.statusManager.updateStatus(InstanceStatus.ConnectionFailure, err.code)
 			if (this.config.verbose) {
@@ -97,18 +148,14 @@ export class WordnikInstance extends InstanceBase<ModuleConfig> {
 			}
 		} else {
 			this.statusManager.updateStatus(InstanceStatus.UnknownError)
-			this.log('debug', `Unknown error: ${err.toString()}`)
+			this.log('debug', `Unknown error: ${String(err)}`)
 		}
 	}
 
-	async initalQueries(): Promise<void> {
-		try {
-			this.Wordnik.randomWord = (await this.clientGet(API_CALLS.RandomWord, {}))?.data
-			this.Wordnik.randomWords = (await this.clientGet(API_CALLS.RandomWords, {}))?.data
-			this.Wordnik.wotd = (await this.clientGet(API_CALLS.WordOfTheDay, {}))?.data
-			this.updateVariableDefinitions()
-		} catch (err) {
-			this.handleError(err)
+	/** Make each query in turn, stopping at the first to fail. query reports the failure */
+	async initialQueries(): Promise<void> {
+		for (const type of QueryTypes) {
+			await this.query(type)
 		}
 	}
 
@@ -129,5 +176,3 @@ export class WordnikInstance extends InstanceBase<ModuleConfig> {
 		UpdateVariableDefinitions(this)
 	}
 }
-
-runEntrypoint(WordnikInstance, UpgradeScripts)

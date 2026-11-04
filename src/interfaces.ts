@@ -59,8 +59,4 @@ export interface WordOfTheDayParams extends Params {
 }
 
 export type QueryParams =
-	| RandomWordParams
-	| RandomWordsParams
-	| ReverseDictionaryParams
-	| SearchParams
-	| WordOfTheDayParams
+	RandomWordParams | RandomWordsParams | ReverseDictionaryParams | SearchParams | WordOfTheDayParams
