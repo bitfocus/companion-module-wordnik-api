@@ -65,7 +65,6 @@ export default class WordnikInstance extends InstanceBase<ModuleTypes> {
 
 	public async configUpdated(config: ModuleConfig): Promise<void> {
 		this.config = config
-		process.title = this.label
 		this.statusManager.updateStatus(InstanceStatus.Connecting)
 		this.setupClient()
 		this.initialQueries().catch(() => {})
