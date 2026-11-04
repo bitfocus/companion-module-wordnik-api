@@ -11,10 +11,6 @@ export async function mockBase(importOriginal: <T>() => Promise<T>): Promise<typ
 		get id(): string {
 			return 'test'
 		}
-		// configUpdated sets process.title to it
-		get label(): string {
-			return 'wordnik-test'
-		}
 		log(): void {}
 		updateStatus(): void {}
 		setActionDefinitions(): void {}
